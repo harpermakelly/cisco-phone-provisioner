@@ -1,0 +1,19 @@
+services:
+  phoneprov:
+    build: .
+    image: phoneprov
+    restart: unless-stopped
+    # TFTP answers from a new port each time, which Docker's port mapping breaks.
+    network_mode: host
+    environment:
+      UI_PASSWORD: ${UI_PASSWORD:?Put UI_PASSWORD=something in a file named .env}
+      UI_PORT: ${UI_PORT:-8042}
+      UI_BIND: ${UI_BIND:-}
+      TFTP_BIND: ${TFTP_BIND:-}
+      TFTP_ENABLED: ${TFTP_ENABLED:-true}
+    volumes:
+      - ./data:/data
+      - ${TFTP_DIR:-./tftpboot}:/tftpboot
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]

@@ -1,0 +1,8 @@
+.git
+.env
+*.pem
+data
+dist
+docs
+tftpboot
+**/__pycache__

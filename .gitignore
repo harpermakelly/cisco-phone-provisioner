@@ -1,0 +1,16 @@
+# Passwords, keys and phone configs stay out of the repository
+.env
+*.pem
+release-key.pub
+data/
+tftpboot/
+dist/
+SEP*.cnf.xml
+# Cisco firmware is not ours to share
+*.loads
+*.sbn
+*.sb2
+*.jar
+*.cop.sgn
+*.zip
+__pycache__/

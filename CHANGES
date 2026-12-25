@@ -1,0 +1,17 @@
+Ready to share: neutral defaults, and packages are signed with your own key (see tools/build.sh).
+
+1.14: "Always off" for Do Not Disturb works on the 7942. The button file has to define every button the phone knows.
+1.13: keeping Do Not Disturb off takes the DND button off the phone's screen.
+1.12: Do Not Disturb can be kept off on a phone, under Phone in its form.
+1.11: restart buttons, and a Passwords and access section in Settings and in each phone's form.
+1.10: fixes "Personalization is disabled" when a phone gets the shared background and ringtone.
+1.9: one background and one ringtone for all phones, in Settings.
+1.8: new layout: a menu on the left, the save button always in view, and framed sections that start closed.
+1.7: ringtones page: turns an audio file into a ring the phones can use, with sample rings to start from.
+1.6: the versions page is on the same port as the rest. It stays up during an update.
+1.5: versions page for updating and going back in the browser. A guide for the FreePBX settings of a 7942.
+1.4: a phone that restarts in the middle of a download gets a fresh one right away.
+1.3: the length limits apply only when the 7942 is selected.
+1.2: names the 7942 would reject are caught before saving.
+1.1: phone book, wallpapers, ring behavior, extra settings, restart status.
+1.0: first version.

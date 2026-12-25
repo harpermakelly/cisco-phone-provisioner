@@ -1,0 +1,23 @@
+[Unit]
+Description=Phone provisioning web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/phoneprov
+# Holds UI_PASSWORD=...
+EnvironmentFile=/opt/phoneprov/.env
+Environment=TFTP_DIR=/tftpboot DATA_DIR=/var/lib/phoneprov PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m app.server
+StateDirectory=phoneprov
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_OVERRIDE
+ReadWritePaths=/tftpboot
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
