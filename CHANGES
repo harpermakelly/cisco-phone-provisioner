@@ -1,4 +1,4 @@
-Ready to share: neutral defaults, and packages are signed with your own key (see tools/build.sh).
+First public release: neutral defaults, and you can sign packages with your own key (see tools/build.sh).
 
 1.14: "Always off" for Do Not Disturb works on the 7942. The button file has to define every button the phone knows.
 1.13: keeping Do Not Disturb off takes the DND button off the phone's screen.

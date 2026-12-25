@@ -40,9 +40,10 @@ The examples use `192.0.2.10` for the PBX and `100` for an extension. Replace th
 ### 1. Install
 
 **On the PBX or another Linux machine.** Avoid Docker on a FreePBX machine, as it rewrites the firewall rules.
-As root:
+Download `phoneprov-VERSION.zip` from the
+[latest release](https://github.com/harpermakelly/cisco-phone-provisioner/releases/latest). Then, as root:
 
-    git clone https://github.com/harpermakelly/cisco-phone-provisioner.git /opt/phoneprov
+    unzip phoneprov-*.zip -d /opt
     (umask 077; echo 'UI_PASSWORD=pick-a-password' > /opt/phoneprov/.env)
     mkdir -p /tftpboot
     cp /opt/phoneprov/phoneprov.service /etc/systemd/system/
@@ -93,22 +94,29 @@ It loads its firmware again afterwards, so upload that first.
 
 ### Updating
 
-For a git install, run `git pull` in the folder, then `systemctl restart phoneprov` (or
-`docker compose up -d --build`). Wait until no phone is loading firmware.
+Wait until no phone is loading firmware, then update the way you installed:
 
-To update from the browser instead, build packages signed with your own key:
+- **Release zip:** download the newer zip and upload it, still zipped, under **Versions and updates**. If the new
+  version doesn't start, the old one comes back by itself.
+- **Docker or another git clone:** run `git pull` in the folder, then `docker compose up -d --build` (or
+  `systemctl restart phoneprov` without Docker).
+
+Release zips are signed. An install accepts uploads only if they are signed with the key it already has, in
+`release-key.pub`. A release zip brings the key for this project's releases. A git clone has no key, so its
+versions page refuses uploads.
+
+### Building your own packages
+
+If you change the code, build and sign the package with your own key:
 
     tools/build.sh
 
 1. The first run makes a private key in `~/.config/phoneprov/release-key.pem`. **Keep it private and never
    commit it.** Anyone who has it can make packages your install accepts.
-2. Install the first package by hand, as root. This is how the app learns to trust your key:
+2. Install the first package by hand, as root. The app then trusts your key instead of the one it had:
    `unzip -o phoneprov-VERSION.zip -d /opt && systemctl restart phoneprov`
 3. For later versions, raise `VERSION` in `app/__init__.py`, put a new first paragraph in `CHANGES`, run
-   `tools/build.sh` again, and upload the zip under **Versions and updates**. If the new version doesn't start,
-   the old one comes back by itself.
-
-A git install without a key works normally, but its versions page refuses uploads.
+   `tools/build.sh` again, and upload the zip under **Versions and updates**.
 
 ### Options
 
@@ -173,5 +181,5 @@ trademark of Cisco Systems, Inc. This project is not affiliated with Cisco.
 
 ## License
 
-Copyright (C) 2026 Harper Kelly. Licensed under [GPL-3.0](LICENSE). You may use, change and share this, also commercially. If you pass on a copy, changed or not,
-you have to include its source code under the same license.
+Copyright (C) 2026 Harper Kelly. Licensed under [GPL-3.0](LICENSE). You may use, change and share
+this, also commercially. If you pass on a copy, changed or not, you have to include its source code under the same license.
