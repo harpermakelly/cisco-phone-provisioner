@@ -583,6 +583,16 @@ class VersionTests(unittest.TestCase):
         for name, data in bad.items():
             with self.subTest(name), self.assertRaises(launcher.Problem): launcher.check_package(data)
 
+    def test_install_by_hand_replaces_the_last_message(self):
+        t = tempfile.TemporaryDirectory(); self.addCleanup(t.cleanup); t = Path(t.name)
+        zipfile.ZipFile(io.BytesIO(PACKAGE)).extractall(t)
+        app = launcher.Launcher({"DATA_DIR": str(t / "data")}, t / "phoneprov"); app.home.mkdir(parents=True)
+        old = "Version 1.0 is running."
+        app.set("ok", old); app.adopt_base()
+        self.assertEqual(app._read("status")["text"], f"Version {VERSION} was installed by hand.")
+        app.set("ok", old); app.adopt_base()  # a normal restart keeps it
+        self.assertEqual(app.state["text"], old)
+
     def test_other_keys_are_refused(self):
         good = launcher.KEY; self.addCleanup(setattr, launcher, "KEY", good)
         launcher.KEY = bytes([good[0] ^ 1]) + good[1:]

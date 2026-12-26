@@ -194,6 +194,8 @@ class Launcher:
                     self.add(old.read_bytes())
             self._write("current", self.unpack(version))
         self._write("base", digest)
+        # The last message is about an update from the page, and no longer true.
+        self.set("ok", f"Version {self.current()['version']} was installed by hand.")
 
     # --- running the app --------------------------------------------------
     def start(self, code):
