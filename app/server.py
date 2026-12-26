@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import VERSION
 from . import phoneconfig as pc
+from .login import Login
 from .push import USER, Pusher, Unsure
 from .store import Store
 from .tftp import TftpServer
@@ -24,6 +25,8 @@ MAC_PATH = re.compile(r"/api/phones/([0-9A-F]{12})")
 
 
 def make_handler(store, password, tftp_on):
+    login = Login(password, store.data, os.environ.get("TRUSTED_PROXY", ""))
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version, sys_version = "phoneprov", ""
@@ -51,14 +54,20 @@ def make_handler(store, password, tftp_on):
             self.wfile.write(body)
 
         def _allowed(self):
-            if not password:
+            if login.logged_in(self.headers):
                 return True
+            # The launcher sends the password this way, for its own checks and for people who logged in there.
             kind, _, token = self.headers.get("Authorization", "").partition(" ")
             try:
                 given = base64.b64decode(token).partition(b":")[2] if kind == "Basic" else b""
             except ValueError:
                 given = b""
             return hmac.compare_digest(given, password.encode())
+
+        def _login_page(self, answer):
+            status, body, ctype, extra = answer
+            self.close_connection = True  # the body, if any, may not have been read
+            self._reply(status, body.encode(), ctype + "; charset=utf-8", extra)
 
         def _body(self, limit):
             try:
@@ -91,10 +100,10 @@ def make_handler(store, password, tftp_on):
                 return self._reply(200, xml.encode(), "text/xml; charset=utf-8")
             if url.path.startswith("/phone/") and method == "GET":
                 return self._for_phone(url)
+            if url.path in ("/login", "/logout"):
+                return self._login_page(login.answer(self))
             if not self._allowed():
-                self.close_connection = True  # the body, if any, was not read
-                return self._reply(401, {"error": "Password needed."},
-                                   extra=[("WWW-Authenticate", 'Basic realm="Phone provisioning"')])
+                return self._login_page(login.ask(self.path))
             # Other sites can't set this header, so they can't make changes through the browser.
             if method != "GET" and self.headers.get("X-Requested-With") != "phoneprov":
                 self.close_connection = True

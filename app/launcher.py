@@ -8,7 +8,6 @@ this machine. The versions are kept in the data folder. It never needs root righ
 import base64
 import contextlib
 import hashlib
-import hmac
 import html
 import http.client
 import io
@@ -29,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import ed25519
+from .login import Login
 from .store import write_atomic
 
 log = logging.getLogger("versions")
@@ -213,9 +213,13 @@ class Launcher:
                 child.kill()
                 child.wait()
 
+    def basic(self):
+        """How the app is told the password. Every version understands this."""
+        return "Basic " + base64.b64encode(b"x:" + self.password.encode()).decode()
+
     def _get(self, path):
         r = urllib.request.Request(f"http://127.0.0.1:{self.inner}{path}")
-        r.add_header("Authorization", "Basic " + base64.b64encode(b"x:" + self.password.encode()).decode())
+        r.add_header("Authorization", self.basic())
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=5) as f:
             return f.read()
 
@@ -387,8 +391,9 @@ const $=i=>document.getElementById(i);let running=RUNNING;
 const show=(t,bad)=>{$('status').textContent=t;$('status').className=bad?'bad':''};
 const box=(on,p)=>{$('box').className=on?'on':'';if(p==null){$('bar').removeAttribute('value');$('percent').textContent=''}else{$('bar').value=p;$('percent').textContent=p+'%'}
  document.title=on?(p==null?'':p+'% ')+'Updating':'Phone provisioning versions'};
+const out=$('logout');if(out)out.onclick=async()=>{await send('/logout');location.href='/versions/'};
 const lock=on=>document.querySelectorAll('button').forEach(b=>b.disabled=on);
-const send=async(url,body)=>{const r=await fetch(url,{method:'POST',headers:{'X-Requested-With':'phoneprov'},body});const t=await r.text();if(!r.ok)throw Object.assign(new Error(t),{status:r.status});return t};
+async function send(url,body){const r=await fetch(url,{method:'POST',headers:{'X-Requested-With':'phoneprov'},body});const t=await r.text();if(!r.ok)throw Object.assign(new Error(t),{status:r.status});return t}
 const begin=async v=>{lock(true);try{await send('/versions/apply/'+v);running=true;show('Starting.');box(true,0);$('box').scrollIntoView({block:'center'})}catch(e){show(e.message,true);lock(false)}};
 document.querySelectorAll('[data-version]').forEach(b=>b.onclick=()=>{if(confirm(b.dataset.ask))begin(b.dataset.version)});
 $('upload').onclick=async()=>{const f=$('file').files[0];if(!f)return show('Choose a zip first.',true);lock(true);show('Uploading and checking.');
@@ -413,7 +418,7 @@ def page(app):
                  f'<p class="soft">{e(notes)}</p></div>{button}</li>')
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Phone provisioning versions</title><link rel="icon" href="data:,"><style>{STYLE}</style><main><h1>Phone provisioning versions</h1>
-<p class="soft">Version {e(now)} is running.</p><p><a href="/">Back to the phones</a></p>
+<p class="soft">Version {e(now)} is running.</p><p><a href="/">Back to the phones</a></p>{'<p><button id="logout">Log out</button></p>' if app.password else ''}
 <div id="box" class="{'on' if running else ''}"><p id="warn">Working on it. The phones page is away for a few seconds.</p>
 <p id="status" role="status" class="{'bad' if s.get('state') == 'failed' else ''}">{e(s.get('text') or 'Nothing has been changed from here yet.')}</p>
 <progress id="bar" max="100" aria-label="Progress"></progress><span id="percent" class="soft"></span><span id="dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
@@ -424,6 +429,8 @@ def page(app):
 
 
 def make_handler(app):
+    login = Login(app.password, app.data, app.env.get("TRUSTED_PROXY", ""))
+
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version, timeout = "phoneprov", "", 60
 
@@ -440,20 +447,20 @@ def make_handler(app):
             self.wfile.write(body)
 
         def allowed(self):
-            if not app.password:
+            if login.logged_in(self.headers):
                 return True
-            kind, _, token = self.headers.get("Authorization", "").partition(" ")
-            try:
-                given = base64.b64decode(token).partition(b":")[2] if kind == "Basic" else b""
-            except ValueError:
-                given = b""
-            if hmac.compare_digest(given, app.password.encode()):
-                return True
-            self.reply(401, "Password needed", extra=[("WWW-Authenticate", 'Basic realm="Phone provisioning"')])
+            self.reply(*login.ask(self.path))
             return False
 
         def forward(self):
-            """Pass a request to the app and its answer back."""
+            """Pass a request to the app and its answer back. The login is checked here, so that it is
+            the same for every version. Phones can't log in, and the app decides what they may have."""
+            path = self.path.partition("?")[0]
+            if path in ("/login", "/logout"):
+                return self.reply(*login.answer(self))
+            open_to_all = path == "/healthz" or path.startswith("/phone/")
+            if not open_to_all and not self.allowed():
+                return
             size = self.headers.get("Content-Length", "0")
             if not size.isdecimal() or self.headers.get("Transfer-Encoding"):
                 return self.reply(400, "Bad request")
@@ -462,8 +469,10 @@ def make_handler(app):
             try:
                 conn.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
                 for k, v in self.headers.items():
-                    if k.lower() not in ("connection", "keep-alive", "expect"):
+                    if k.lower() not in ("connection", "keep-alive", "expect", "authorization", "cookie"):
                         conn.putheader(k, v)
+                if app.password and not open_to_all:
+                    conn.putheader("Authorization", app.basic())
                 conn.putheader("Connection", "close")
                 conn.endheaders()
                 try:
@@ -476,7 +485,7 @@ def make_handler(app):
                 body = res.read()
                 self.send_response_only(res.status)
                 for k, v in res.getheaders():
-                    if k.lower() not in ("connection", "transfer-encoding"):
+                    if k.lower() not in ("connection", "transfer-encoding", "www-authenticate"):
                         self.send_header(k, v)
                 sent = True
                 self.end_headers()
@@ -517,7 +526,7 @@ def make_handler(app):
                 return self.forward()
             if not self.allowed():
                 return
-            # Other sites can't set this header, so they can't use the saved password.
+            # Other sites can't set this header, so they can't use the login.
             if self.headers.get("X-Requested-With") != "phoneprov":
                 return self.reply(403, "Request refused.")
             if not app.password:

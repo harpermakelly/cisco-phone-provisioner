@@ -85,7 +85,12 @@ function drawMenu(sections) {
   $("tabs").replaceChildren(...Object.keys(PAGES).flatMap((t) => [
     h("button", { type: "button", "aria-current": t === tab && "page", onclick: () => go(t) }, t),
     ...(t === tab ? sections.map((s) => h("a", { href: "#" + s.id, className: "sub", onclick: (e) => { e.preventDefault(); show(s); } }, s.dataset.title)) : [])]),
-    ...(state?.versions_page ? [h("a", { href: "/versions/", className: "out" }, "Versions and updates")] : []));
+    ...(state?.versions_page ? [h("a", { href: "/versions/", className: "out" }, "Versions and updates")] : []),
+    ...(state?.password_set ? [h("button", { type: "button", onclick: logout }, "Log out")] : []));
+}
+async function logout() {
+  if (dirty && !confirm("Log out without saving?")) return;
+  try { await api("POST", "/logout"); touch(false); location.reload(); } catch (e) { fail(e); }
 }
 function show(s) { s.open = true; s.scrollIntoView(); clicked = s; mark(); }
 function mark() {

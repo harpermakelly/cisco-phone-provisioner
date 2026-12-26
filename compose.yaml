@@ -9,6 +9,7 @@ services:
       UI_PASSWORD: ${UI_PASSWORD:?Put UI_PASSWORD=something in a file named .env}
       UI_PORT: ${UI_PORT:-8042}
       UI_BIND: ${UI_BIND:-}
+      TRUSTED_PROXY: ${TRUSTED_PROXY:-}
       TFTP_BIND: ${TFTP_BIND:-}
       TFTP_ENABLED: ${TFTP_ENABLED:-true}
     volumes:

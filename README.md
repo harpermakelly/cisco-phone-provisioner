@@ -59,7 +59,7 @@ Download `phoneprov-VERSION.zip` from the
 
 Docker Desktop on Mac or Windows won't work, because TFTP needs real host networking.
 
-Open `http://192.0.2.10:8042`. Any user name works, only the password counts. If you use the FreePBX firewall,
+Open `http://192.0.2.10:8042`. Log in with that password. If you use the FreePBX firewall,
 it must trust the network you browse from and the phones' network.
 
 ### 2. Fill in Settings
@@ -105,6 +105,10 @@ Release zips are signed. An install accepts uploads only if they are signed with
 `release-key.pub`. A release zip brings the key for this project's releases. A git clone has no key, so its
 versions page refuses uploads.
 
+An upload replaces the app, but not the small part that installs and switches versions. If the release notes ask for
+it, renew that part too, as root: `unzip -o phoneprov-VERSION.zip -d /opt && systemctl restart phoneprov`. Phones and
+settings are kept.
+
 ### Building your own packages
 
 If you change the code, build and sign the package with your own key:
@@ -127,10 +131,23 @@ These go in `.env`:
 | `UI_PASSWORD` | none | Password for the page. Always set it. |
 | `UI_PORT` | `8042` | Port of the page |
 | `UI_BIND` | all | Address the page listens on |
+| `TRUSTED_PROXY` | none | Address of your HTTPS proxy, if you use one (see below) |
 | `TFTP_BIND` | all | Set this to the phones' side if the machine has several addresses |
 | `TFTP_ENABLED` | `true` | `false` if you use another TFTP server |
 
 The page uses plain HTTP. Keep it on a network you trust and never open it to the internet.
+
+### HTTPS with a proxy
+
+The page can sit behind a proxy such as Caddy. Give it a host name of its own, not a folder under another site:
+
+    phones.example.com {
+        reverse_proxy 192.0.2.10:8042
+    }
+
+Leave port 8042 reachable for the phones, which keep using plain HTTP. FreePBX already uses ports 80 and 443 on its
+own machine, so run the proxy somewhere else. Put its address in `TRUSTED_PROXY`, so that wrong passwords are counted
+for each visitor and not for the proxy as a whole.
 
 ## Troubleshooting
 
@@ -146,6 +163,7 @@ Start with the **Activity** page, which lists every file the phones ask for, and
 | Loads its config but doesn't register | Set Force rport and Rewrite Contact to No, shorten the secret to 12 characters, and press Apply Config. |
 | Worked, then can't call or be called | Often fail2ban. These phones send a message Asterisk logs as a failed login ("No matching endpoint found"). Check with `fail2ban-client status asterisk-iptables`, then see below. |
 | Background or ringtone is refused | Restart the phone once so it loads its newest config. Its web page must be on, under Passwords and access. |
+| The password manager offers the PBX's login | Both pages have the same address. Let it match the port too. In Bitwarden, set the login's match detection to **Host**. |
 | Restart button does nothing | The app presses the phone's own keys (Settings, then `**#**`) through its web page, so that must be on. A settings menu password may block it. |
 | Rings once about a minute after starting | The phone probably plays the shared ringtone when it first receives it. It doesn't happen on every restart. |
 | Do Not Disturb silences a phone that must ring | Set Do Not Disturb to Always off in the phone's form, and restart the phone. FreePBX's own DND codes (`*76`, `*78`) are separate. |
