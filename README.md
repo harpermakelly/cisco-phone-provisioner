@@ -169,11 +169,12 @@ passwords are counted for each visitor and not for the proxy as a whole.
 Then put this in `.env`, remove `UI_PASSWORD`, and restart the service:
 
     AUTH_PROXY=192.0.2.20
-    LOGOUT_URL=https://auth.example.com/logout
+    LOGOUT_URL=https://auth.example.com/logout?rd=https://phones.example.com/
 
 - `AUTH_PROXY` is the address the proxy's connections come from, or several with commas. Host names and networks are
   not accepted. Logging in works only from that address and with one `Remote-User` header, so sending that header straight
   to port 8042 doesn't help anyone. Everyone else gets a page that says so, with the address they came from.
+- The address after `rd=` is this page's own. Without it, someone who logs out and in again stays on Authelia's page.
 - **Only set it for a proxy that checks logins on every path of this site.** Whoever the proxy names is let in, so
   decide in Authelia who may open it. Other traffic must not leave the proxy's machine with the same address, for
   example through NAT or a VPN.
