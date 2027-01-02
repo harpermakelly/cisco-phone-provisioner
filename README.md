@@ -128,10 +128,12 @@ These go in `.env`:
 
 | Name | Default | Use |
 | --- | --- | --- |
-| `UI_PASSWORD` | none | Password for the page. Always set it. |
+| `UI_PASSWORD` | none | Password for the page. Without it or `AUTH_PROXY`, nobody can open the page. |
+| `AUTH_PROXY` | none | Address of an HTTPS proxy that checks logins. Replaces the password (see below). |
+| `LOGOUT_URL` | none | Where **Log out** goes when `AUTH_PROXY` is set |
 | `UI_PORT` | `8042` | Port of the page |
 | `UI_BIND` | all | Address the page listens on |
-| `TRUSTED_PROXY` | none | Address of your HTTPS proxy, if you use one (see below) |
+| `TRUSTED_PROXY` | none | Address of an HTTPS proxy that doesn't check logins (see below) |
 | `TFTP_BIND` | all | Set this to the phones' side if the machine has several addresses |
 | `TFTP_ENABLED` | `true` | `false` if you use another TFTP server |
 
@@ -145,9 +147,39 @@ The page can sit behind a proxy such as Caddy. Give it a host name of its own, n
         reverse_proxy 192.0.2.10:8042
     }
 
-Leave port 8042 reachable for the phones, which keep using plain HTTP. FreePBX already uses ports 80 and 443 on its
-own machine, so run the proxy somewhere else. Put its address in `TRUSTED_PROXY`, so that wrong passwords are counted
-for each visitor and not for the proxy as a whole.
+Leave port 8042 reachable for the phones, which keep using plain HTTP without a login. FreePBX already uses ports 80
+and 443 on its own machine, so run the proxy somewhere else. Put its address in `TRUSTED_PROXY`, so that wrong
+passwords are counted for each visitor and not for the proxy as a whole.
+
+### Logging in with Authelia
+
+[Authelia](https://www.authelia.com) or a similar login service can replace the password. With Caddy:
+
+    phones.example.com {
+        route {
+            request_header -Remote-User
+            forward_auth authelia:9091 {
+                uri /api/authz/forward-auth
+                copy_headers Remote-User
+            }
+            reverse_proxy 192.0.2.10:8042
+        }
+    }
+
+Then put this in `.env`, remove `UI_PASSWORD`, and restart the service:
+
+    AUTH_PROXY=192.0.2.20
+    LOGOUT_URL=https://auth.example.com/logout
+
+- `AUTH_PROXY` is the address the proxy's connections come from, or several with commas. Host names and networks are
+  not accepted. Logging in works only from that address and with one `Remote-User` header, so sending that header straight
+  to port 8042 doesn't help anyone. Everyone else gets a page that says so, with the address they came from.
+- **Only set it for a proxy that checks logins on every path of this site.** Whoever the proxy names is let in, so
+  decide in Authelia who may open it. Other traffic must not leave the proxy's machine with the same address, for
+  example through NAT or a VPN.
+- Use Caddy 2.11.4 or later. Some older versions could pass on a `Remote-User` that the visitor made up. The
+  `request_header` line removes it in any case. It has to come first, which is what `route` is for.
+- If the login service is down, the phones keep working. To get in, remove `AUTH_PROXY`, set `UI_PASSWORD` and restart.
 
 ## Troubleshooting
 
@@ -164,6 +196,7 @@ Start with the **Activity** page, which lists every file the phones ask for, and
 | Worked, then can't call or be called | Often fail2ban. These phones send a message Asterisk logs as a failed login ("No matching endpoint found"). Check with `fail2ban-client status asterisk-iptables`, then see below. |
 | Background or ringtone is refused | Restart the phone once so it loads its newest config. Its web page must be on, under Passwords and access. |
 | The password manager offers the PBX's login | Both pages have the same address. Let it match the port too. In Bitwarden, set the login's match detection to **Host**. |
+| "This page opens only through its HTTPS address" | You opened port 8042 directly, or `AUTH_PROXY` isn't the address the proxy connects from. The page shows the address it saw. |
 | Restart button does nothing | The app presses the phone's own keys (Settings, then `**#**`) through its web page, so that must be on. A settings menu password may block it. |
 | Rings once about a minute after starting | The phone probably plays the shared ringtone when it first receives it. It doesn't happen on every restart. |
 | Do Not Disturb silences a phone that must ring | Set Do Not Disturb to Always off in the phone's form, and restart the phone. FreePBX's own DND codes (`*76`, `*78`) are separate. |

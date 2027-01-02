@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -110,7 +111,8 @@ class Launcher:
         self.env, self.base = dict(env), Path(base)
         self.data = Path(get("DATA_DIR", "/data"))
         self.home = self.data / "versions"
-        self.password = get("UI_PASSWORD", "")
+        self.login = Login(self.env, self.data)
+        self.password = secrets.token_urlsafe(32)  # between this and the app, new at each start
         self.port, self.inner = int(get("UI_PORT", "8042")), 0
         self.bind, self.tftp_bind = get("UI_BIND", ""), get("TFTP_BIND", "")
         self.tftp_on = get("TFTP_ENABLED", "true").lower() in ("1", "true", "yes")
@@ -202,7 +204,8 @@ class Launcher:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.inner = s.getsockname()[1]
-        env = {**self.env, "PHONEPROV_CHILD": "1", "VERSIONS_PORT": "0"}
+        env = {**self.env, "PHONEPROV_CHILD": "1", "VERSIONS_PORT": "0", "UI_PASSWORD": self.password,
+               "PHONEPROV_LOGOUT": "1" if self.login.can_log_out else ""}
         self.child = subprocess.Popen([sys.executable, "-c", RUN, str(self.inner)], cwd=code, env=env, stdin=subprocess.DEVNULL)
 
     def stop(self):
@@ -393,9 +396,9 @@ const $=i=>document.getElementById(i);let running=RUNNING;
 const show=(t,bad)=>{$('status').textContent=t;$('status').className=bad?'bad':''};
 const box=(on,p)=>{$('box').className=on?'on':'';if(p==null){$('bar').removeAttribute('value');$('percent').textContent=''}else{$('bar').value=p;$('percent').textContent=p+'%'}
  document.title=on?(p==null?'':p+'% ')+'Updating':'Phone provisioning versions'};
-const out=$('logout');if(out)out.onclick=async()=>{await send('/logout');location.href='/versions/'};
+const out=$('logout');if(out)out.onclick=async()=>{location.href=JSON.parse(await send('/logout')).url||'/versions/'};
 const lock=on=>document.querySelectorAll('button').forEach(b=>b.disabled=on);
-async function send(url,body){const r=await fetch(url,{method:'POST',headers:{'X-Requested-With':'phoneprov'},body});const t=await r.text();if(!r.ok)throw Object.assign(new Error(t),{status:r.status});return t}
+async function send(url,body){const r=await fetch(url,{method:'POST',headers:{'X-Requested-With':'phoneprov'},body}).catch(()=>{throw new Error('No answer from the server. If you were logged out, reload the page to log in.')});const t=r.status===401?'You are logged out. Reload the page to log in.':await r.text();if(!r.ok)throw Object.assign(new Error(t),{status:r.status});return t}
 const begin=async v=>{lock(true);try{await send('/versions/apply/'+v);running=true;show('Starting.');box(true,0);$('box').scrollIntoView({block:'center'})}catch(e){show(e.message,true);lock(false)}};
 document.querySelectorAll('[data-version]').forEach(b=>b.onclick=()=>{if(confirm(b.dataset.ask))begin(b.dataset.version)});
 $('upload').onclick=async()=>{const f=$('file').files[0];if(!f)return show('Choose a zip first.',true);lock(true);show('Uploading and checking.');
@@ -420,7 +423,7 @@ def page(app):
                  f'<p class="soft">{e(notes)}</p></div>{button}</li>')
     return f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Phone provisioning versions</title><link rel="icon" href="data:,"><style>{STYLE}</style><main><h1>Phone provisioning versions</h1>
-<p class="soft">Version {e(now)} is running.</p><p><a href="/">Back to the phones</a></p>{'<p><button id="logout">Log out</button></p>' if app.password else ''}
+<p class="soft">Version {e(now)} is running.</p><p><a href="/">Back to the phones</a></p>{'<p><button id="logout">Log out</button></p>' if app.login.can_log_out else ''}
 <div id="box" class="{'on' if running else ''}"><p id="warn">Working on it. The phones page is away for a few seconds.</p>
 <p id="status" role="status" class="{'bad' if s.get('state') == 'failed' else ''}">{e(s.get('text') or 'Nothing has been changed from here yet.')}</p>
 <progress id="bar" max="100" aria-label="Progress"></progress><span id="percent" class="soft"></span><span id="dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
@@ -431,7 +434,7 @@ def page(app):
 
 
 def make_handler(app):
-    login = Login(app.password, app.data, app.env.get("TRUSTED_PROXY", ""))
+    login = app.login
 
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version, timeout = "phoneprov", "", 60
@@ -449,9 +452,9 @@ def make_handler(app):
             self.wfile.write(body)
 
         def allowed(self):
-            if login.logged_in(self.headers):
+            if login.user(self):
                 return True
-            self.reply(*login.ask(self.path))
+            self.reply(*login.ask(self))
             return False
 
         def forward(self):
@@ -461,8 +464,11 @@ def make_handler(app):
             if path in ("/login", "/logout"):
                 return self.reply(*login.answer(self))
             open_to_all = path == "/healthz" or path.startswith("/phone/")
-            if not open_to_all and not self.allowed():
-                return
+            if not open_to_all:
+                if not self.allowed():
+                    return
+                if self.command != "GET":
+                    log.info("%r: %s %s", login.user(self), self.command, path)
             size = self.headers.get("Content-Length", "0")
             if not size.isdecimal() or self.headers.get("Transfer-Encoding"):
                 return self.reply(400, "Bad request")
@@ -473,7 +479,7 @@ def make_handler(app):
                 for k, v in self.headers.items():
                     if k.lower() not in ("connection", "keep-alive", "expect", "authorization", "cookie"):
                         conn.putheader(k, v)
-                if app.password and not open_to_all:
+                if not open_to_all:
                     conn.putheader("Authorization", app.basic())
                 conn.putheader("Connection", "close")
                 conn.endheaders()
@@ -531,13 +537,12 @@ def make_handler(app):
             # Other sites can't set this header, so they can't use the login.
             if self.headers.get("X-Requested-With") != "phoneprov":
                 return self.reply(403, "Request refused.")
-            if not app.password:
-                return self.reply(403, "Set UI_PASSWORD first. Without it, anyone on the network could replace this app.")
             size = self.headers.get("Content-Length", "0")
             if not size.isdecimal() or int(size) > MAX_ZIP:
                 return self.reply(413, "This file is too large to be a version of this app.")
             data = self.rfile.read(int(size))
             try:
+                log.info("%r: %s", login.user(self), self.path)
                 if self.path in ("/versions/upload", "/versions/upload?replace"):
                     if app.lock.locked():
                         raise Problem("Another change is still running.")

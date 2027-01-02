@@ -23,9 +23,9 @@ async function api(method, path, body) {
       method, headers: { "X-Requested-With": "phoneprov" },
       body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
     });
-  } catch { throw Object.assign(new Error("Can't reach the server."), { fields: {} }); }
+  } catch { throw Object.assign(new Error("Can't reach the server. If you were logged out, log in on this page in another tab, then try again here."), { fields: {} }); }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || "Request failed."), { fields: data.fields || {} });
+  if (!res.ok) throw Object.assign(new Error(data.error || (res.status === 401 ? "You are logged out. Log in on this page in another tab, then try again here." : "Request failed.")), { fields: data.fields || {} });
   return data;
 }
 
@@ -86,11 +86,11 @@ function drawMenu(sections) {
     h("button", { type: "button", "aria-current": t === tab && "page", onclick: () => go(t) }, t),
     ...(t === tab ? sections.map((s) => h("a", { href: "#" + s.id, className: "sub", onclick: (e) => { e.preventDefault(); show(s); } }, s.dataset.title)) : [])]),
     ...(state?.versions_page ? [h("a", { href: "/versions/", className: "out" }, "Versions and updates")] : []),
-    ...(state?.password_set ? [h("button", { type: "button", onclick: logout }, "Log out")] : []));
+    ...(state?.can_log_out ? [h("button", { type: "button", onclick: logout }, "Log out")] : []));
 }
 async function logout() {
   if (dirty && !confirm("Log out without saving?")) return;
-  try { await api("POST", "/logout"); touch(false); location.reload(); } catch (e) { fail(e); }
+  try { const { url } = await api("POST", "/logout"); touch(false); if (url) location.href = url; else location.reload(); } catch (e) { fail(e); }
 }
 function show(s) { s.open = true; s.scrollIntoView(); clicked = s; mark(); }
 function mark() {
@@ -163,7 +163,6 @@ function phones() {
       h("button", { type: "button", disabled: p.restart === "busy", "aria-label": `Restart ${p.label || macText(p.mac)}`, onclick: () => restart([p]) }, "Restart"), " ",
       h("button", { type: "button", onclick: () => edit(p, p.mac) }, "Edit"))));
   const out = [];
-  if (!state.password_set) out.push(h("p", { className: "warn" }, "No password is set, so anyone on this network can open this page and read the SIP secrets. Set UI_PASSWORD."));
   const waiting = state.phones.filter((p) => p.file === "restart" && p.restart !== "busy");
   bar = [waiting.length > 1 && h("button", { type: "button", onclick: () => restart(waiting) }, `Restart the ${waiting.length} that need it`),
     h("button", { type: "button", className: "main", onclick: () => add() }, "Add phone")];

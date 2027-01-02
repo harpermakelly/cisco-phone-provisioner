@@ -1,6 +1,10 @@
-"""The login page, used by the app and by the versions page in front of it.
+"""Decides who may open the pages. The launcher asks this for everything except what phones fetch.
 
-A login is a cookie that holds its end time and a signature. The key for that is in the data folder,
+With AUTH_PROXY set, an HTTPS proxy at that address has checked the person and says who it is in
+Remote-User, as Caddy does with Authelia. That header counts only on a connection from the proxy
+itself, so nobody gets in by sending it, and there is no password.
+
+Otherwise UI_PASSWORD and a login page are used. A login is then a cookie that holds its end time and a signature. The key for that is in the data folder,
 so a login stays good through restarts and updates. The password is part of what is signed, so
 changing it ends every login.
 
@@ -10,9 +14,11 @@ name replace a cookie like that.
 """
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -42,14 +48,40 @@ button{margin-top:16px;cursor:pointer;background:var(--accent);border-color:var(
 
 
 class Login:
-    def __init__(self, password, data_dir, proxy=""):
-        self.proxy = proxy
-        self.password, self.wrong, self.lock = password, {}, threading.Lock()
-        self.key = self._key(Path(data_dir) / "session-key") if password else b""
+    def __init__(self, env, data_dir):
+        given = env.get("AUTH_PROXY", "").strip()
+        self.by_proxy, self.auth_proxies = bool(given), self._addresses(given)
+        self.password = "" if self.by_proxy else env.get("UI_PASSWORD", "")
+        self.proxy, self.logout_url = env.get("TRUSTED_PROXY", ""), env.get("LOGOUT_URL", "").strip()
+        if not re.match(r"https?://", self.logout_url):
+            self.logout_url = ""
+        self.wrong, self.lock, self.refused = {}, threading.Lock(), set()
+        self.key = self._key(Path(data_dir) / "session-key") if self.password else b""
+        if self.by_proxy:
+            log.info("logins come from the proxy at %s", ", ".join(map(str, self.auth_proxies)) or "nowhere")
+            if env.get("UI_PASSWORD"):
+                log.warning("UI_PASSWORD is not used while AUTH_PROXY is set, so you can remove it")
+        elif not self.password:
+            log.warning("neither AUTH_PROXY nor UI_PASSWORD is set, so nobody can open the page")
+
+    @staticmethod
+    def _addresses(text):
+        found = set()
+        for part in filter(None, re.split(r"[,\s]+", text)):
+            try:
+                found.add(ipaddress.ip_address(part))
+            except ValueError:
+                log.error("AUTH_PROXY: %r is not an IP address, so it is ignored", part)
+        return found
+
+    @property
+    def can_log_out(self):
+        return bool(self.logout_url if self.by_proxy else self.password)
 
     @staticmethod
     def _key(path):
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
                 f.write(secrets.token_bytes(32))
         except FileExistsError:
@@ -68,9 +100,17 @@ class Login:
     def right(self, given):
         return hmac.compare_digest(given.encode(errors="replace"), self.password.encode())
 
-    def logged_in(self, headers):
-        if not self.password:
-            return True
+    def _from_proxy(self, handler):
+        return ipaddress.ip_address(handler.client_address[0]) in self.auth_proxies
+
+    def user(self, handler):
+        """Who is logged in, or an empty text."""
+        if self.by_proxy:
+            names = handler.headers.get_all("Remote-User", [])
+            return names[0].strip() if len(names) == 1 and self._from_proxy(handler) else ""
+        return "admin" if self.password and self._has_cookie(handler.headers) else ""
+
+    def _has_cookie(self, headers):
         # Other apps on this address, such as FreePBX, have their cookies in here too.
         cookies = dict(c.strip().partition("=")[::2] for c in headers.get("Cookie", "").split(";"))
         return any(self._good(cookies.get(name, "")) for name in (COOKIE, HTTPS_COOKIE))
@@ -100,14 +140,31 @@ class Login:
                 self.wrong.setdefault(ip, []).append(now)
             return len(self.wrong.get(ip, ())) >= TRIES
 
-    def ask(self, path):
+    def ask(self, handler):
         """The answer for someone who isn't logged in: status, body, type, headers."""
-        path = urlsplit(path).path
+        path = urlsplit(handler.path).path
+        if self.by_proxy or not self.password:
+            return self._refuse(handler, path)
         if path.startswith("/api/"):
             return 401, json.dumps({"error": "You are logged out. Log in on this page in another tab, then try again here."}), "application/json", []
         if path not in ("/", "/versions", "/versions/", "/login"):
             return 401, "You are logged out. Reload the page to log in.", "text/plain", []
         return self._page(200, path)
+
+    def _refuse(self, handler, path):
+        ip = handler.client_address[0]
+        if not self.by_proxy:
+            text = "No login is set up. Set AUTH_PROXY or UI_PASSWORD in the .env file."
+        elif self._from_proxy(handler):
+            text = "The proxy didn't say who is logged in. It has to send one Remote-User header."
+        else:
+            text = f"This page opens only through its HTTPS address, after logging in there. This request came straight from {ip}."
+        if ip not in self.refused and len(self.refused) < 1000:  # once for each address
+            self.refused.add(ip)
+            log.warning("refused %s: %s", ip, text)
+        if path.startswith("/api/"):
+            return 403, json.dumps({"error": text}), "application/json", []
+        return 403, text, "text/plain", []
 
     @staticmethod
     def _page(status, next_path, wrong=""):
@@ -121,11 +178,15 @@ class Login:
         if path == "/logout":
             if handler.command != "POST" or handler.headers.get("X-Requested-With") != "phoneprov":
                 return 403, "Request refused.", "text/plain", []
+            if self.by_proxy:
+                return 200, json.dumps({"url": self.logout_url or "/"}), "application/json", []
             return 200, "{}", "application/json", [
                 self._cookie(handler, "", 0), ("Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")]
+        if self.user(handler):
+            return 303, "", "text/plain", [("Location", "/")]
+        if not self.password:
+            return self._refuse(handler, path)
         if handler.command != "POST":
-            if self.logged_in(handler.headers):
-                return 303, "", "text/plain", [("Location", "/")]
             return self._page(200, "/")
         if not size.isdecimal() or int(size) > MAX_FORM:
             return 413, "Request refused.", "text/plain", []

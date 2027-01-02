@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 WorkingDirectory=/opt/phoneprov
-# Holds UI_PASSWORD=...
+# Holds AUTH_PROXY=... or UI_PASSWORD=...
 EnvironmentFile=/opt/phoneprov/.env
 Environment=TFTP_DIR=/tftpboot DATA_DIR=/var/lib/phoneprov PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -m app.server

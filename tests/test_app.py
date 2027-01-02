@@ -453,20 +453,37 @@ class WebTests(Base):
 
 
 class LoginTests(Base):
-    """The same checks on the app by itself and on the launcher in front of an older app."""
+    """The launcher decides who gets in, in front of an app that knows only a password in the header, like every version."""
     def serve(self, handler):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start(); self.addCleanup(srv.server_close); self.addCleanup(srv.shutdown)
         return srv.server_port
 
-    def ask(self, port, method, path, body=None, cookie="", **headers):
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    def front(self, **env):
+        """A launcher with these settings. What it passes on is noted in self.seen."""
+        self.seen = seen = []
+        class App(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                seen.append((self.path, self.headers["Authorization"], self.headers["Cookie"]))
+                ok = self.path in ("/healthz", "/phone/auth") or self.headers["Authorization"] == app.basic()
+                self.send_response(200 if ok else 401)
+                if not ok: self.send_header("WWW-Authenticate", "Basic")
+                self.end_headers(); self.wfile.write(b"{}")
+            do_PUT = do_GET
+        app = launcher.Launcher({"DATA_DIR": str(self.store.data), **env}); app.home.mkdir(exist_ok=True)
+        app.inner = self.serve(App)
+        return self.serve(launcher.make_handler(app))
+
+    def ask(self, port, method, path, body=None, cookie="", source="127.0.0.1", **headers):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10, source_address=(source, 0))
         c.request(method, path, body, {"Cookie": 'PHPSESSID=a b; odd="; x=[1]; ' + cookie, **headers})
         r = c.getresponse(); text = r.read().decode(errors="replace"); c.close()
         self.assertIsNone(r.headers["WWW-Authenticate"])
         return r.status, text, r.headers
 
-    def both(self, port, seen=None):
+    def test_password(self):
+        port = self.front(UI_PASSWORD="p& w")
         ask = lambda *a, **k: self.ask(port, *a, **k)
         self.assertIn('type="password"', ask("GET", "/")[1])
         self.assertEqual([ask("GET", p)[0] for p in ("/api/overview", "/app.js", "/healthz", "/phone/auth")], [401, 401, 200, 200])
@@ -486,33 +503,14 @@ class LoginTests(Base):
         self.assertEqual({ask("POST", "/login", "password=no")[0] for _ in range(9)}, {403})
         self.assertEqual(ask("POST", "/login", "password=p%26+w")[0], 429)
         self.assertEqual(ask("GET", "/api/overview", cookie=good)[0], 200)
-        return good
-
-    def test_app(self):
-        self.both(self.serve(make_handler(self.store, "p& w", True)))
-
-    def test_launcher_in_front_of_an_older_app(self):
-        seen = []
-        class Old(BaseHTTPRequestHandler):  # knows only the password in the header, like 1.15 and before
-            def log_message(self, *a): pass
-            def do_GET(self):
-                seen.append((self.path, self.headers["Authorization"], self.headers["Cookie"]))
-                ok = self.path in ("/healthz", "/phone/auth") or self.headers["Authorization"] == "Basic " + base64.b64encode(b"x:p& w").decode()
-                self.send_response(200 if ok else 401)
-                if not ok: self.send_header("WWW-Authenticate", "Basic")
-                self.end_headers(); self.wfile.write(b"{}")
-        app = launcher.Launcher({"DATA_DIR": str(self.store.data), "UI_PASSWORD": "p& w"}); app.home.mkdir(exist_ok=True)
-        app.inner = self.serve(Old); port = self.serve(launcher.make_handler(app))
-        good = self.both(port)
-        self.assertTrue(all(a is None for p, a, _ in seen if p in ("/healthz", "/phone/auth")))
-        self.assertEqual({c for *_, c in seen}, {None})
+        self.assertTrue(all(a is None for p, a, _ in self.seen if p in ("/healthz", "/phone/auth")))
+        self.assertEqual({c for *_, c in self.seen}, {None})
         self.assertIn('value="/versions/"', self.ask(port, "GET", "/versions/")[1])
         self.assertIn("Install a new version", self.ask(port, "GET", "/versions/", cookie=good)[1])
         self.assertEqual(self.ask(port, "GET", "/api/x", Authorization="Basic " + base64.b64encode(b"x:p& w").decode())[0], 401)
 
     def test_behind_an_https_proxy(self):
-        os.environ["TRUSTED_PROXY"] = "127.0.0.1"; self.addCleanup(os.environ.pop, "TRUSTED_PROXY")
-        port = self.serve(make_handler(self.store, "pw", True))
+        port = self.front(UI_PASSWORD="pw", TRUSTED_PROXY="127.0.0.1")
         def login(password, ip, **more): return self.ask(port, "POST", "/login", "password=" + password, **{"X-Forwarded-For": ip, **more})
         cookie = login("pw", "10.0.0.1", **{"X-Forwarded-Proto": "https"})[2]["Set-Cookie"]
         self.assertTrue(cookie.startswith("__Host-phoneprov=") and cookie.endswith("; Secure") and "Path=/;" in cookie)
@@ -520,14 +518,51 @@ class LoginTests(Base):
         self.assertNotIn("Secure", login("pw", "10.0.0.1")[2]["Set-Cookie"])
         for _ in range(10): login("no", "1.2.3.4, 10.0.0.2")
         self.assertEqual([login("pw", ip)[0] for ip in ("10.0.0.2", "10.0.0.3")], [429, 303])
-        os.environ["TRUSTED_PROXY"] = ""; port = self.serve(make_handler(self.store, "pw", True))
+        port = self.front(UI_PASSWORD="pw")
         for n in range(10): login("no", f"10.0.0.{n}")
         self.assertEqual(login("pw", "10.0.0.77")[0], 429)
 
+    def test_login_by_the_proxy(self):
+        port = self.front(AUTH_PROXY="127.0.0.1, 10.9.9.9", UI_PASSWORD="pw", LOGOUT_URL="https://auth.example.com/logout", TRUSTED_PROXY="127.0.0.2")
+        who, xhr = {"Remote-User": "sam"}, {"X-Requested-With": "phoneprov"}
+        pages = ("/", "/api/overview", "/app.js", "/versions/", "/versions/status", "/login", "/nope")
+        for p in pages[:5]: self.assertEqual(self.ask(port, "GET", p, **who)[0], 200, p)
+        self.assertEqual(self.ask(port, "GET", "/login", **who)[0], 303)
+        self.assertEqual(json.loads(self.ask(port, "POST", "/logout", **who, **xhr)[1])["url"], "https://auth.example.com/logout")
+        self.assertEqual(self.ask(port, "POST", "/versions/upload", b"junk", **who, **xhr)[0], 400)
+        self.assertEqual(self.ask(port, "POST", "/versions/upload", b"junk", **who)[0], 403)
+        # Straight to the page, with everything a visitor could make up, or through the proxy without a name.
+        end = str(int(time.time()) + 60); old = Login({"UI_PASSWORD": "pw"}, self.store.data)
+        fake = {**who, **xhr, "X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1", "Forwarded": "for=127.0.0.1", "X-Forwarded-Proto": "https",
+                "Authorization": "Basic " + base64.b64encode(b"x:pw").decode()}
+        cookie = f"phoneprov={end}.{old._sign(end)}"; before = len(self.seen)
+        for p in pages:
+            self.assertEqual(self.ask(port, "GET", p, cookie=cookie, source="127.0.0.2", **fake)[0], 403, p)
+            self.assertEqual(self.ask(port, "GET", p, cookie=cookie)[0], 403, p)
+            self.assertEqual(self.ask(port, "GET", p, **{"Remote-User": " "})[0], 403, p)
+        for p in ("/login", "/versions/upload", "/versions/apply/1.0", "/api/phones"):
+            self.assertEqual(self.ask(port, "POST", p, "password=pw", cookie=cookie, source="127.0.0.2", **fake)[0], 403, p)
+        self.assertEqual(self.ask(port, "PUT", "/api/settings", "{}", source="127.0.0.2", **fake)[0], 403)
+        for p in ("//api/overview", "/phone/../api/overview", "/%61pi/overview", "/healthz/"):
+            self.assertIn(self.ask(port, "GET", p, source="127.0.0.2", **fake)[0], (401, 403), p)
+        self.assertTrue(all(a is None for _, a, _ in self.seen[before:]))
+        with socket.create_connection(("127.0.0.1", port)) as c:  # two names
+            c.sendall(b"GET /api/overview HTTP/1.1\r\nHost: x\r\nRemote-User: sam\r\nRemote-User: admin\r\n\r\n")
+            self.assertIn(b" 403 ", c.recv(200).split(b"\r\n")[0] + b" ")
+        # Phones are let through as before.
+        for p in ("/healthz", "/phone/auth"): self.assertEqual(self.ask(port, "GET", p, source="127.0.0.2")[0], 200)
+
+    def test_closed_without_settings(self):
+        for env in ({}, {"AUTH_PROXY": "example.com", "UI_PASSWORD": "pw"}, {"AUTH_PROXY": "127.0.0.0/8"}):
+            port = self.front(**env)
+            for p in ("/", "/api/overview", "/versions/"): self.assertEqual(self.ask(port, "GET", p, **{"Remote-User": "sam"})[0], 403)
+            self.assertEqual(self.ask(port, "POST", "/login", "password=")[0], 403)
+            self.assertEqual(self.ask(port, "GET", "/phone/auth")[0], 200)
+
     def test_ends_with_the_password(self):
-        a, b, c = Login("one", self.store.data), Login("one", self.store.data), Login("two", self.store.data)
+        a, b, c = (Login({"UI_PASSWORD": p}, self.store.data) for p in ("one", "one", "two"))
         end = str(int(time.time()) + 60); h = {"Cookie": f"phoneprov={end}.{a._sign(end)}"}
-        self.assertEqual([x.logged_in(h) for x in (a, b, c)], [True, True, False])
+        self.assertEqual([x._has_cookie(h) for x in (a, b, c)], [True, True, False])
         self.assertEqual((self.store.data / "session-key").stat().st_mode & 0o777, 0o600)
 
 
@@ -605,7 +640,7 @@ class VersionTests(unittest.TestCase):
         app = launcher.Launcher({"DATA_DIR": t.name, "UI_PASSWORD": "pw"}); app.home.mkdir()
         srv = ThreadingHTTPServer(("127.0.0.1", 0), launcher.make_handler(app))
         threading.Thread(target=srv.serve_forever, daemon=True).start(); self.addCleanup(srv.server_close); self.addCleanup(srv.shutdown)
-        login = Login("pw", t.name); end = str(int(time.time()) + 60)
+        login = app.login; end = str(int(time.time()) + 60)
         def call(path, body=None, auth="pw", xhr=True):
             r = urllib.request.Request(f"http://127.0.0.1:{srv.server_port}{path}", data=body)
             if auth == "pw": r.add_header("Cookie", f"phoneprov={end}.{login._sign(end)}")

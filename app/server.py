@@ -13,7 +13,6 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import VERSION
 from . import phoneconfig as pc
-from .login import Login
 from .push import USER, Pusher, Unsure
 from .store import Store
 from .tftp import TftpServer
@@ -25,8 +24,6 @@ MAC_PATH = re.compile(r"/api/phones/([0-9A-F]{12})")
 
 
 def make_handler(store, password, tftp_on):
-    login = Login(password, store.data, os.environ.get("TRUSTED_PROXY", ""))
-
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version, sys_version = "phoneprov", ""
@@ -54,20 +51,14 @@ def make_handler(store, password, tftp_on):
             self.wfile.write(body)
 
         def _allowed(self):
-            if login.logged_in(self.headers):
-                return True
-            # The launcher sends the password this way, for its own checks and for people who logged in there.
+            """Logins are the launcher's work. It sends this password, made up at each start, along with
+            what it lets through. Launchers up to 1.16 send UI_PASSWORD."""
             kind, _, token = self.headers.get("Authorization", "").partition(" ")
             try:
                 given = base64.b64decode(token).partition(b":")[2] if kind == "Basic" else b""
             except ValueError:
                 given = b""
             return hmac.compare_digest(given, password.encode())
-
-        def _login_page(self, answer):
-            status, body, ctype, extra = answer
-            self.close_connection = True  # the body, if any, may not have been read
-            self._reply(status, body.encode(), ctype + "; charset=utf-8", extra)
 
         def _body(self, limit):
             try:
@@ -100,10 +91,10 @@ def make_handler(store, password, tftp_on):
                 return self._reply(200, xml.encode(), "text/xml; charset=utf-8")
             if url.path.startswith("/phone/") and method == "GET":
                 return self._for_phone(url)
-            if url.path in ("/login", "/logout"):
-                return self._login_page(login.answer(self))
             if not self._allowed():
-                return self._login_page(login.ask(self.path))
+                self.close_connection = True  # the body, if any, was not read
+                return self._reply(401, {"error": "Password needed."},
+                                   extra=[("WWW-Authenticate", 'Basic realm="Phone provisioning"')])
             # Other sites can't set this header, so they can't make changes through the browser.
             if method != "GET" and self.headers.get("X-Requested-With") != "phoneprov":
                 self.close_connection = True
@@ -156,7 +147,7 @@ def make_handler(store, password, tftp_on):
                     return 200, ((STATIC / name).read_bytes(), ctype + "; charset=utf-8")
                 if path == "/api/overview":
                     return 200, {**store.overview(), "tftp_on": tftp_on,
-                                 "password_set": bool(password), "version": VERSION,
+                                 "can_log_out": bool(os.environ.get("PHONEPROV_LOGOUT")), "version": VERSION,
                                  "versions_page": bool(os.environ.get("PHONEPROV_CHILD"))}
                 if path == "/api/wallpaper":
                     name = parse_qs(url.query).get("name", [""])[0]
@@ -259,7 +250,7 @@ def main():
                              "as tftpd-hpa, may be using it. Stop it, or set TFTP_ENABLED=false.")
     Pusher(store).start()
     if not password:
-        log.warning("UI_PASSWORD is not set: anyone on the network can read the SIP passwords")
+        raise SystemExit("UI_PASSWORD is not set.")
     server = ThreadingHTTPServer((env("UI_BIND", ""), port), make_handler(store, password, tftp_on))
     log.info("version %s, web UI on port %d, TFTP %s, files in %s", VERSION, port, "on" if tftp_on else "off", store.tftp)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # PID 1 ignores it otherwise

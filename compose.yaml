@@ -6,7 +6,10 @@ services:
     # TFTP answers from a new port each time, which Docker's port mapping breaks.
     network_mode: host
     environment:
-      UI_PASSWORD: ${UI_PASSWORD:?Put UI_PASSWORD=something in a file named .env}
+      # Set one of these two in a file named .env. Without either, nobody can open the page.
+      AUTH_PROXY: ${AUTH_PROXY:-}
+      UI_PASSWORD: ${UI_PASSWORD:-}
+      LOGOUT_URL: ${LOGOUT_URL:-}
       UI_PORT: ${UI_PORT:-8042}
       UI_BIND: ${UI_BIND:-}
       TRUSTED_PROXY: ${TRUSTED_PROXY:-}
